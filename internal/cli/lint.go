@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -130,14 +131,35 @@ func lintProject(m *manifest.Manifest, srcDir string) (*manifest.Report, *builtP
 	}
 	built := &builtPackage{zip: zipData, checksum: checksum, entries: entries, empty: empty}
 
-	// Collect the basenames of staged .42m modules for the program check, and
-	// note whether ANY BDL source reached the archive for the completeness check.
-	modules := make(map[string]bool)
+	// Collect the staged .42m modules for the program check, and note whether ANY
+	// BDL source reached the archive for the completeness check.
+	//
+	// Modules are indexed BOTH by their root-relative path and by their basename,
+	// because `programs` may name a module either way — the same widening
+	// env.programMatcher and materialize.programSets already apply, so that a
+	// staged module "can be recognised as a program however it was declared".
+	// Indexing basenames alone made lint the one dissenter (GIS-657): every
+	// path-qualified program warned, though pack staged it at exactly that path.
+	//
+	// Root-relative, not archive-relative: `root` is kept as a prefix in the
+	// archive (root "src" stages to "src/demo/Prog.42m") while a declared program
+	// is resolved underneath it — cmdBdl joins pkgDir + root + program + ".42m".
+	// The prefix is stripped here so the two spellings meet. An entry that does
+	// not sit under root (a .42m rebased by `include`) keeps its archive path,
+	// which can only widen what resolves.
+	moduleFull := make(map[string]bool)
+	moduleBase := make(map[string]bool)
+	rootPrefix := ""
+	if clean := path.Clean(filepath.ToSlash(root)); clean != "." && clean != "/" {
+		rootPrefix = strings.TrimPrefix(clean, "/") + "/"
+	}
 	stagedBDL := false
 	for _, e := range entries {
-		base := filepath.Base(e.name)
+		name := filepath.ToSlash(e.name)
+		base := path.Base(name)
 		if strings.HasSuffix(base, ".42m") {
-			modules[base] = true
+			moduleFull[strings.TrimSuffix(strings.TrimPrefix(name, rootPrefix), ".42m")] = true
+			moduleBase[strings.TrimSuffix(base, ".42m")] = true
 		}
 		if isBDLSourceFile(base) {
 			stagedBDL = true
@@ -165,9 +187,15 @@ func lintProject(m *manifest.Manifest, srcDir string) (*manifest.Report, *builtP
 		}
 	}
 
-	// Program resolution: each declared program must have a staged <name>.42m.
+	// Program resolution: each declared program must have a staged .42m, named
+	// either by its path under root or by its basename. A trailing ".42m" on the
+	// declaration is tolerated, as programSets and programMatcher tolerate it.
 	for _, p := range m.Programs {
-		if !modules[p+".42m"] {
+		mod := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(p)), ".42m")
+		if mod == "" {
+			continue // an empty entry is the manifest loader's business, not this check's
+		}
+		if !moduleFull[mod] && !moduleBase[path.Base(mod)] {
 			report.Warnf("programs", "declared program %q does not resolve to a staged %s.42m under %q",
 				p, p, root)
 		}

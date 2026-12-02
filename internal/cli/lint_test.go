@@ -304,3 +304,87 @@ func TestLintRejectsArguments(t *testing.T) {
 		t.Error("cmdLint should reject positional arguments")
 	}
 }
+
+// TestLintProgramResolutionSpellings pins the program check against both
+// spellings `programs` accepts. env.programMatcher and materialize.programSets
+// each match a declared program by its full relative path OR its basename, so
+// that a staged module is recognised "however it was declared". lint used to
+// index staged modules by basename alone and compare a possibly path-qualified
+// declaration against that, so a program declared with any path in it warned
+// even when pack had staged it at exactly that path (GIS-657).
+func TestLintProgramResolutionSpellings(t *testing.T) {
+	cases := []struct {
+		name     string
+		manifest string
+		files    map[string]string
+		wantWarn bool
+	}{
+		{
+			name: "path-qualified under default root",
+			manifest: `{
+  "name": "pq", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["examples/Demo"]
+}`,
+			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			name: "basename of a module staged in a subdirectory",
+			manifest: `{
+  "name": "bn", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["Demo"]
+}`,
+			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// root is kept as a prefix in the archive ("src/demo/Prog.42m") while
+			// the declaration is resolved underneath it, as cmdBdl resolves it:
+			// pkgDir + root + program + ".42m".
+			name: "path-qualified relative to a non-default root",
+			manifest: `{
+  "name": "rt", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "src", "programs": ["demo/Prog"]
+}`,
+			files:    map[string]string{"src/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			name: "trailing .42m on the declaration is tolerated",
+			manifest: `{
+  "name": "ext", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["examples/Demo.42m"]
+}`,
+			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// The check must still catch what it exists to catch.
+			name: "genuinely unstaged program still warns",
+			manifest: `{
+  "name": "miss", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["examples/Absent"]
+}`,
+			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"fglpkg.json": tc.manifest}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			writeLintProject(t, files)
+			r := loadLintReport(t)
+			if r.HasErrors() {
+				t.Fatalf("unexpected errors: %+v", r.Errors())
+			}
+			got := contains(warningFields(r), "programs")
+			if got != tc.wantWarn {
+				t.Errorf("programs warning = %v, want %v (warnings: %+v)", got, tc.wantWarn, r.Warnings())
+			}
+		})
+	}
+}
