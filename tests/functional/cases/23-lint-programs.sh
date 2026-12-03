@@ -1,12 +1,15 @@
 suite "lint programs"
 
-# `programs` may name a module by its path under root or by its basename:
-# env.programMatcher and materialize.programSets both accept either spelling,
-# so a module is recognised "however it was declared". lint indexed staged
-# modules by basename alone, so every path-qualified program warned even though
-# pack had staged it at exactly that path — and the advice the warning implies
-# (drop the path) breaks `fglpkg bdl`, which resolves root + program + ".42m".
-# GIS-657.
+# lint's contract here is that it warns when `fglpkg bdl` could not launch the
+# entry: cmdBdl compares the typed name to the declaration verbatim, then opens
+# pkgDir + root + name + ".42m".
+#
+# A PATH-QUALIFIED entry therefore means exactly one file and is matched
+# exactly, root-relative. lint used to index staged modules by basename alone,
+# so it warned about correct path-qualified entries while the advice the warning
+# implies (drop the path) breaks `bdl`. A BARE entry keeps its basename match,
+# because it also excludes a module from the merged library root through
+# materialize.programSets wherever that module sits. GIS-657.
 
 # Writes a manifest whose single program is declared as $1, with the module
 # staged at examples/Demo.42m under the default root.
@@ -36,13 +39,45 @@ _lint_program_path_qualified() {
 }
 it "lint accepts a program declared by its path under root" _lint_program_path_qualified
 
+# The bare form that genuinely resolves: the module sits directly under root,
+# so bdl opens root + "Demo" + ".42m" and finds it.
 _lint_program_basename() {
-  _mkprogpkg "Demo"
+  _mkprogpkg "Demo" "." "Demo.42m"
   run lint
   assert_success
   assert_not_contains "does not resolve to a staged"
 }
-it "lint still accepts a program declared by basename alone" _lint_program_basename
+it "lint accepts a bare program name whose module is staged at root" _lint_program_basename
+
+# A path names exactly one file, so a basename staged elsewhere must not rescue
+# it: bdl would fail with "module file not found: .../wrong/Demo.42m".
+_lint_program_wrong_dir() {
+  _mkprogpkg "wrong/Demo"
+  run lint
+  assert_success
+  assert_contains "does not resolve to a staged"
+}
+it "lint warns for a path-qualified program naming the wrong directory" _lint_program_wrong_dir
+
+# The declaration is resolved UNDER root, so spelling it archive-relative looks
+# in src/src/demo/Prog.42m.
+_lint_program_archive_relative() {
+  _mkprogpkg "src/demo/Prog" "src" "src/demo/Prog.42m"
+  run lint
+  assert_success
+  assert_contains "does not resolve to a staged"
+}
+it "lint warns for an archive-relative spelling under a non-default root" _lint_program_archive_relative
+
+# The reference says names are given WITHOUT the extension; cmdBdl appends a
+# second one, so such an entry can never launch.
+_lint_program_with_extension() {
+  _mkprogpkg "examples/Demo.42m"
+  run lint
+  assert_success
+  assert_contains "declare it without the .42m extension"
+}
+it "lint warns, and explains, for a program declared with .42m" _lint_program_with_extension
 
 # root is kept as a prefix inside the archive ("src/demo/Prog.42m") while the
 # declaration is resolved underneath it, so the two spellings only meet once

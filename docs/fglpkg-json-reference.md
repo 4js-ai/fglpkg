@@ -448,6 +448,20 @@ can therefore be launched with `fglpkg bdl <program>`. Example:
 `["PoiConvert", "PoiMerge"]`. Listing a program here is
 what makes it discoverable via `fglpkg bdl --list`.
 
+An entry is resolved **relative to `root`**, so a module that does not sit
+directly under `root` is named with its path: a package with `root` `"."` whose
+demo is staged at `examples/PinPadDemoController.42m` declares
+`["examples/PinPadDemoController"]`, and that is also the name `fglpkg bdl`
+takes. Write the path relative to `root`, not to the archive — under
+`"root": "src"` a module at `src/demo/Prog.42m` is `["demo/Prog"]`, because
+`bdl` looks under `root` for whatever you declare.
+
+A bare name is still matched by basename wherever the module sits, because it
+is also what keeps a module out of the merged library root (see
+[`generoPackages`](#generopackages--array-of-string)). That leniency is for
+classification only: `fglpkg bdl` can launch a bare name only when the module
+really is directly under `root`.
+
 #### `webcomponents` — array of string
 The `COMPONENTTYPE` names this package provides to Genero forms. Each name must
 match the Genero `COMPONENTTYPE` lexical rule `^[A-Za-z0-9][A-Za-z0-9_-]*$`

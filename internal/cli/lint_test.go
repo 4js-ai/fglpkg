@@ -305,13 +305,20 @@ func TestLintRejectsArguments(t *testing.T) {
 	}
 }
 
-// TestLintProgramResolutionSpellings pins the program check against both
-// spellings `programs` accepts. env.programMatcher and materialize.programSets
-// each match a declared program by its full relative path OR its basename, so
-// that a staged module is recognised "however it was declared". lint used to
-// index staged modules by basename alone and compare a possibly path-qualified
-// declaration against that, so a program declared with any path in it warned
-// even when pack had staged it at exactly that path (GIS-657).
+// TestLintProgramResolutionSpellings pins the program check against every
+// spelling a `programs` entry can take. The contract is that lint warns when
+// `fglpkg bdl` could not launch the entry: cmdBdl compares the typed name to
+// the declaration verbatim, then opens pkgDir + root + name + ".42m".
+//
+// So a path-qualified entry is matched EXACTLY, root-relative — lint used to
+// index staged modules by basename alone, which both warned about correct
+// path-qualified entries and (once GIS-657's first fix widened it) went silent
+// on paths bdl cannot resolve. A bare entry keeps the basename match it has
+// always had, because a bare name also excludes a module from the merged
+// library root through materialize.programSets, wherever that module sits.
+//
+// Each row states what `fglpkg bdl` does with the same manifest, verified
+// against a laid-out install while fixing GIS-657.
 func TestLintProgramResolutionSpellings(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -320,6 +327,7 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 		wantWarn bool
 	}{
 		{
+			// bdl: runs.
 			name: "path-qualified under default root",
 			manifest: `{
   "name": "pq", "version": "1.0.0", "dependencies": { "fgl": {} },
@@ -329,12 +337,64 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 			wantWarn: false,
 		},
 		{
-			name: "basename of a module staged in a subdirectory",
+			// bdl: runs. The bare form that actually resolves — the module sits
+			// directly under root, so root + "Demo" + ".42m" is the staged file.
+			name: "bare name of a module staged at root",
 			manifest: `{
   "name": "bn", "version": "1.0.0", "dependencies": { "fgl": {} },
   "programs": ["Demo"]
 }`,
+			files:    map[string]string{"Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// bdl: FAILS — "module file not found: <pkg>/Demo.42m". Accepted all
+			// the same, and deliberately: matched by basename, this entry still
+			// keeps examples/Demo.42m out of the merged library root
+			// (materialize.programSets), so it is doing a real job. lint has
+			// always been silent here; GIS-657 neither widened nor closed it.
+			// Closing it would newly warn on published manifests: GIS-659.
+			name: "KNOWN GAP: bare name, module in a subdirectory, stays silent",
+			manifest: `{
+  "name": "gap", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["Demo"]
+}`,
 			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// bdl: FAILS — "module file not found: <pkg>/wrong/Demo.42m". A path
+			// means exactly one file, so the basename existing elsewhere must not
+			// rescue it. This row is what makes the root handling load-bearing:
+			// it fails if the path index is dropped or made archive-relative.
+			name: "path-qualified to the WRONG directory still warns",
+			manifest: `{
+  "name": "wd", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["wrong/Demo"]
+}`,
+			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+		{
+			// bdl: FAILS — the declaration is resolved UNDER root, so this looks
+			// in src/src/demo/Prog.42m. Kills the "rootPrefix = \"\"" mutant.
+			name: "archive-relative spelling under a non-default root still warns",
+			manifest: `{
+  "name": "ar", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "src", "programs": ["src/demo/Prog"]
+}`,
+			files:    map[string]string{"src/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+		{
+			// bdl: runs. root is written "./src"; it must normalise to the same
+			// prefix the archive uses ("src/"), or the strip misses and this warns.
+			name: "non-default root written with a leading ./",
+			manifest: `{
+  "name": "dr", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "./src", "programs": ["demo/Prog"]
+}`,
+			files:    map[string]string{"src/demo/Prog.42m": "MAIN\nEND MAIN\n"},
 			wantWarn: false,
 		},
 		{
@@ -350,13 +410,17 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 			wantWarn: false,
 		},
 		{
-			name: "trailing .42m on the declaration is tolerated",
+			// bdl: FAILS both ways — typed verbatim it opens
+			// examples/Demo.42m.42m, and typed without the suffix it is "not
+			// declared in programs". The reference says names are given WITHOUT
+			// the extension, so this entry can never launch and must warn.
+			name: "trailing .42m on the declaration warns",
 			manifest: `{
   "name": "ext", "version": "1.0.0", "dependencies": { "fgl": {} },
   "programs": ["examples/Demo.42m"]
 }`,
 			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
-			wantWarn: false,
+			wantWarn: true,
 		},
 		{
 			// The check must still catch what it exists to catch.
@@ -366,6 +430,31 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
   "programs": ["examples/Absent"]
 }`,
 			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+		{
+			// Nothing in internal/manifest validates `programs` entries, so this
+			// check is the only thing that reports an empty one. It warned before
+			// GIS-657 and still does.
+			name: "empty entry warns",
+			manifest: `{
+  "name": "mt", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": ["   "]
+}`,
+			files:    map[string]string{"Demo.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+		{
+			// bdl: FAILS — it matches the typed name against the declaration
+			// verbatim, so the padding is part of the name and the module it then
+			// opens is "<root>/ Demo .42m". lint compares as written for the same
+			// reason, so a padded entry is not quietly accepted.
+			name: "entry padded with whitespace warns",
+			manifest: `{
+  "name": "ws", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "programs": [" Demo "]
+}`,
+			files:    map[string]string{"Demo.42m": "MAIN\nEND MAIN\n"},
 			wantWarn: true,
 		},
 	}

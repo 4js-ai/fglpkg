@@ -134,19 +134,22 @@ func lintProject(m *manifest.Manifest, srcDir string) (*manifest.Report, *builtP
 	// Collect the staged .42m modules for the program check, and note whether ANY
 	// BDL source reached the archive for the completeness check.
 	//
-	// Modules are indexed BOTH by their root-relative path and by their basename,
-	// because `programs` may name a module either way — the same widening
-	// env.programMatcher and materialize.programSets already apply, so that a
-	// staged module "can be recognised as a program however it was declared".
-	// Indexing basenames alone made lint the one dissenter (GIS-657): every
-	// path-qualified program warned, though pack staged it at exactly that path.
+	// Modules are indexed by their ROOT-RELATIVE path, because that is what a
+	// `programs` entry has to be for `fglpkg bdl` to launch it: cmdBdl compares
+	// the typed name to the declaration verbatim, then opens
+	// pkgDir + root + name + ".42m". Indexing by BASENAME is what made lint warn
+	// about every path-qualified program even though pack had staged it at
+	// exactly that path (GIS-657).
 	//
-	// Root-relative, not archive-relative: `root` is kept as a prefix in the
-	// archive (root "src" stages to "src/demo/Prog.42m") while a declared program
-	// is resolved underneath it — cmdBdl joins pkgDir + root + program + ".42m".
-	// The prefix is stripped here so the two spellings meet. An entry that does
-	// not sit under root (a .42m rebased by `include`) keeps its archive path,
-	// which can only widen what resolves.
+	// Root-relative, not archive-relative: `root` is kept as a prefix inside the
+	// archive (root "src" stages to "src/demo/Prog.42m") while the declaration is
+	// resolved UNDERNEATH it, so the prefix is stripped here for the two to meet.
+	// Indexing the archive path instead would accept "src/demo/Prog", which bdl
+	// resolves to src/src/demo/Prog.42m and cannot open.
+	//
+	// A second index by basename serves BARE names only — see the loop below.
+	// An entry that does not sit under root (a .42m rebased by `include`) keeps
+	// its archive path, which can only widen what a bare name resolves to.
 	moduleFull := make(map[string]bool)
 	moduleBase := make(map[string]bool)
 	rootPrefix := ""
@@ -187,18 +190,48 @@ func lintProject(m *manifest.Manifest, srcDir string) (*manifest.Report, *builtP
 		}
 	}
 
-	// Program resolution: each declared program must have a staged .42m, named
-	// either by its path under root or by its basename. A trailing ".42m" on the
-	// declaration is tolerated, as programSets and programMatcher tolerate it.
+	// Program resolution: each declared program must name a staged .42m the way
+	// `fglpkg bdl` will look for it — root-relative, and WITHOUT the extension,
+	// as docs/fglpkg-json-reference.md specifies. The two spellings are not
+	// equally free, because they do not mean the same thing:
+	//
+	//   - A PATH-QUALIFIED entry means exactly one file. cmdBdl opens
+	//     root + entry + ".42m" and nothing else, so it is matched exactly. A
+	//     path naming a directory the module is not in ("wrong/Demo"), or one
+	//     spelled relative to the archive rather than to root under a non-default
+	//     root ("src/demo/Prog" when root is already "src", which resolves to
+	//     src/src/demo/Prog.42m), cannot launch and is still reported.
+	//   - A BARE entry is also how a module is EXCLUDED from the merged library
+	//     root: materialize.programSets and env.programMatcher both match it by
+	//     basename, wherever the module sits. So a bare name whose basename is
+	//     staged somewhere is doing a real job even when bdl cannot launch it,
+	//     and warning about it would be a false positive for that use. It is
+	//     accepted on the basename alone, as it was before GIS-657.
+	//
+	// Consequence worth knowing: a bare name whose module is NOT directly under
+	// root stays silent here while `fglpkg bdl` cannot run it. That gap predates
+	// GIS-657 and is left as it was rather than widened or closed here; closing
+	// it would newly warn on published manifests and needs a decision about what
+	// `programs` means, so it is tracked separately as GIS-659.
+	//
+	// The entry is compared as written, with no trimming: cmdBdl matches the
+	// typed name against it verbatim, so surrounding whitespace is part of the
+	// name there too and an entry carrying it cannot launch either.
 	for _, p := range m.Programs {
-		mod := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(p)), ".42m")
-		if mod == "" {
-			continue // an empty entry is the manifest loader's business, not this check's
+		mod := filepath.ToSlash(p)
+		bare := !strings.Contains(mod, "/")
+		if moduleFull[mod] || (bare && moduleBase[mod]) {
+			continue
 		}
-		if !moduleFull[mod] && !moduleBase[path.Base(mod)] {
-			report.Warnf("programs", "declared program %q does not resolve to a staged %s.42m under %q",
-				p, p, root)
+		// An entry already carrying ".42m" can never resolve — cmdBdl appends a
+		// second one — and the doubled extension in the message reads like a lint
+		// bug unless the cause is named.
+		hint := ""
+		if strings.HasSuffix(mod, ".42m") {
+			hint = " (declare it without the .42m extension)"
 		}
+		report.Warnf("programs", "declared program %q does not resolve to a staged %s.42m under %q%s",
+			p, p, root, hint)
 	}
 
 	return report, built, nil
