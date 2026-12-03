@@ -325,6 +325,10 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 		manifest string
 		files    map[string]string
 		wantWarn bool
+		// wantMsg, when set, must appear in the programs warning. Only the rows
+		// whose MESSAGE carries information assert on it; the rest care solely
+		// about the verdict.
+		wantMsg string
 	}{
 		{
 			// bdl: runs.
@@ -421,6 +425,9 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 }`,
 			files:    map[string]string{"examples/Demo.42m": "MAIN\nEND MAIN\n"},
 			wantWarn: true,
+			// Without this the doubled extension in the text reads like a lint
+			// bug, so the explanation is part of the behaviour, not decoration.
+			wantMsg: "declare it without the .42m extension",
 		},
 		{
 			// The check must still catch what it exists to catch.
@@ -473,6 +480,18 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 			got := contains(warningFields(r), "programs")
 			if got != tc.wantWarn {
 				t.Errorf("programs warning = %v, want %v (warnings: %+v)", got, tc.wantWarn, r.Warnings())
+			}
+			if tc.wantMsg != "" {
+				found := false
+				for _, d := range r.Warnings() {
+					if d.Field == "programs" && strings.Contains(d.Message, tc.wantMsg) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("programs warning should mention %q (warnings: %+v)", tc.wantMsg, r.Warnings())
+				}
 			}
 		})
 	}
