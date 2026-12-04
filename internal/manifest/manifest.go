@@ -596,6 +596,20 @@ const (
 	ScopeOptional Scope = "optional"
 )
 
+// DependencyField returns the manifest field name this scope's dependencies
+// live under, so a diagnostic can point at the key the author actually wrote
+// rather than at the internal scope name.
+func (s Scope) DependencyField() string {
+	switch s {
+	case ScopeDev:
+		return "devDependencies"
+	case ScopeOptional:
+		return "optionalDependencies"
+	default:
+		return "dependencies"
+	}
+}
+
 // bucket returns a pointer to the Dependencies struct for the given scope.
 func (m *Manifest) bucket(scope Scope) *Dependencies {
 	switch scope {
@@ -1083,6 +1097,79 @@ var publishRequiredFields = []publishField{
 	{"author", func(m *Manifest) string { return m.Author }, ""},
 }
 
+// FormatProblem is one malformed field value: a field whose content does not
+// parse, as opposed to one that is missing or structurally wrong. Field is the
+// manifest field it belongs to, for a report that groups by field.
+type FormatProblem struct {
+	Field   string
+	Message string
+}
+
+// FormatProblems returns every malformed-value problem in the manifest.
+//
+// This is the SINGLE definition of the format rules that `lint`, `pack` and
+// `publish` must all agree on, and it exists because they did not: `pack` and
+// `publish` each carried their own copy of the semver check while `lint` had
+// none, so `lint` called a manifest good that `pack` then refused — a CI job
+// that linted before packing got a green light and then a failure (GIS-631,
+// and GIS-374 before it, which aligned pack with publish but not lint).
+// Anything added here reaches all three at once; add a check to one of them
+// alone and the next version of this bug is born.
+//
+// The checks are deliberately narrow — only what every one of the three
+// already treats, or must treat, as an error:
+//
+//   - version must be semver, because `pack` and `publish` refuse it otherwise.
+//   - every fgl dependency constraint must parse, because the value is handed
+//     to consumers: a package publishes happily with a constraint nobody can
+//     resolve, and the failure lands on whoever installs it, not on its author.
+//
+// The constraint test is semver.ParseConstraint itself — the same function the
+// resolver calls — so a constraint `install` accepts cannot be rejected here.
+// That includes "*" and "latest", which ParseConstraint reads as match-any. An
+// empty constraint never reaches this point: UnmarshalJSON rejects "" and null
+// outright, so match-any has to be spelled.
+//
+// The package NAME is checked only by `publish` (ValidateForPublish), not here:
+// `pack` does not enforce it, and a consumer manifest is not bound by the
+// registry's naming rules at all.
+func (m *Manifest) FormatProblems() []FormatProblem {
+	var problems []FormatProblem
+
+	if !semver.ValidateVersion(strings.TrimSpace(m.Version)) {
+		problems = append(problems, FormatProblem{
+			Field: "version",
+			Message: fmt.Sprintf(
+				`version %q is not valid semver (expected MAJOR.MINOR.PATCH[-prerelease], e.g. "1.2.3")`,
+				m.Version),
+		})
+	}
+
+	// Every scope, because the resolver parses every scope's constraints. Scopes
+	// are walked in a fixed order, and names sorted within each, so the report
+	// is stable across runs (Go map iteration is not ordered).
+	for _, scope := range []Scope{ScopeProd, ScopeDev, ScopeOptional} {
+		deps := m.bucket(scope).FGL
+		names := make([]string, 0, len(deps))
+		for name := range deps {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if _, err := semver.ParseConstraint(deps[name]); err != nil {
+				problems = append(problems, FormatProblem{
+					Field: scope.DependencyField(),
+					// err already names the constraint and says what is wrong with
+					// it, so this adds only the dependency it belongs to.
+					Message: fmt.Sprintf("dependency %q: %v", name, err),
+				})
+			}
+		}
+	}
+
+	return problems
+}
+
 // ValidateForPublish performs the structural sanity checks (delegates
 // to Validate) plus the extra required-field checks for publishing:
 // description, license, repository, author. Returns a single error
@@ -1114,10 +1201,10 @@ func (m *Manifest) ValidateForPublish() error {
 				"(need 2-64 chars; lowercase letters, digits, hyphens; must start and end alphanumeric)",
 			m.Name, slug))
 	}
-	if !semver.ValidateVersion(strings.TrimSpace(m.Version)) {
-		problems = append(problems, fmt.Sprintf(
-			`  - version %q is not valid semver (expected MAJOR.MINOR.PATCH[-prerelease], e.g. "1.2.3")`,
-			m.Version))
+	// The version format and the dependency constraints come from the shared
+	// definition, so publish cannot drift from lint and pack (GIS-631).
+	for _, p := range m.FormatProblems() {
+		problems = append(problems, "  - "+p.Message)
 	}
 	if len(problems) == 0 {
 		return nil

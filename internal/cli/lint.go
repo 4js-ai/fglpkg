@@ -16,10 +16,16 @@ import (
 // can gate CI. The same checks run automatically inside `pack` and `publish`
 // (see enforceLint) so the footguns cannot be skipped.
 //
-//	fglpkg lint      (alias: fglpkg check)
+//	fglpkg lint             (alias: fglpkg check)
+//	fglpkg lint --consumer  check a project manifest, not a package
 func cmdLint(args []string) error {
+	consumer := false
 	for _, a := range args {
-		return fmt.Errorf("unexpected argument %q (fglpkg lint takes no arguments)", a)
+		if a == "--consumer" {
+			consumer = true
+			continue
+		}
+		return fmt.Errorf("unexpected argument %q (fglpkg lint takes no arguments, or --consumer)", a)
 	}
 
 	m, err := manifest.Load(".")
@@ -36,7 +42,12 @@ func cmdLint(args []string) error {
 		return &ExitError{Code: 1, Err: lintSummaryErr(&r)}
 	}
 
-	report := lintManifest(m, ".")
+	// In consumer mode the package is never staged, so the whole build is
+	// skipped rather than built and discarded.
+	report := lintConsumerManifest(m)
+	if !consumer {
+		report = lintManifest(m, ".")
+	}
 	printLintReport(os.Stdout, report)
 	if report.HasErrors() {
 		return &ExitError{Code: 1, Err: lintSummaryErr(report)}
@@ -72,6 +83,21 @@ func lintManifest(m *manifest.Manifest, srcDir string) *manifest.Report {
 		report.Warnf("", "package would publish with no assets — only %s and files matched by \"docs\" were staged; check your \"files\" / \"webcomponents\" declarations",
 			manifest.Filename)
 	}
+	return report
+}
+
+// lintConsumerManifest runs the consumer-manifest pass: the checks that apply
+// to the fglpkg.json of a directory that only INSTALLS packages.
+//
+// It deliberately does not build the package. That is the whole point: the
+// staging walk is what produces the zero-match glob, program-resolution,
+// dropped-BDL and empty-package findings, every one of which asks "is this a
+// good package?" of a file that was never meant to be one. `fglpkg init --yes`
+// in a directory holding BDL sources wrote a manifest that `lint` then failed
+// (GIS-631).
+func lintConsumerManifest(m *manifest.Manifest) *manifest.Report {
+	report := &manifest.Report{}
+	m.LintConsumerInto(report)
 	return report
 }
 

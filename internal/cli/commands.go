@@ -494,13 +494,15 @@ pack flags it — 'fglpkg publish' refuses such a package unless --allow-empty.
 		Name:    "lint",
 		Aliases: []string{"check"},
 		Summary: "Validate fglpkg.json before packing or publishing",
-		Usage:   "fglpkg lint",
+		Usage:   "fglpkg lint [--consumer]",
 		Long: `Checks fglpkg.json and the package it would produce, printing an
 errors + warnings report. Exits non-zero when any error is found, so it can
 gate CI.
 
 Reports (among others):
   - malformed or mistyped manifest fields, named in plain language
+  - a 'version' that is not semver, and an fgl dependency whose version
+    constraint cannot be parsed (error — the constraint reaches consumers)
   - a 'files' or 'docs' pattern that matches no files
   - a declared 'program' with no matching staged .42m module
   - a package that would publish with no assets — only fglpkg.json and files
@@ -512,6 +514,15 @@ Reports (among others):
 The same validation runs automatically inside 'fglpkg pack' and
 'fglpkg publish', so these problems cannot be skipped. Errors block; warnings
 are advisory and do not stop pack/publish on their own.
+
+  --consumer   Check a PROJECT manifest instead of a package.
+
+A project (consumer) manifest is the fglpkg.json of a directory that only
+installs packages. Without --consumer every fglpkg.json is judged as a package
+to publish, so a project manifest is reported for having no staged BDL and no
+publish metadata — neither of which it owes anybody. --consumer checks what
+such a file can get wrong (structure, 'version', dependency constraints,
+registry routing) and skips the package checks. It builds nothing.
 `,
 	},
 	{

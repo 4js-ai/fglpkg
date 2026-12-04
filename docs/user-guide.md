@@ -1264,22 +1264,47 @@ Supported constraint syntax:
 
 ## Validating with `fglpkg lint`
 
-`fglpkg lint` (alias `fglpkg check`) validates `fglpkg.json` and the package it would produce, printing an errors-and-warnings report. It takes **no flags or arguments** — any argument is an error — and exits non-zero when it finds any error, so it can gate CI:
+`fglpkg lint` (alias `fglpkg check`) validates `fglpkg.json` and the package it would produce, printing an errors-and-warnings report. It exits non-zero when it finds any error, so it can gate CI:
 
 ```bash
 fglpkg lint
-fglpkg check     # same command
+fglpkg check          # same command
+fglpkg lint --consumer   # check a project manifest, not a package
 ```
 
 The same validation runs automatically inside `fglpkg pack` and `fglpkg publish`, so these problems cannot be skipped there — errors block the build, while warnings are printed loudly but do not stop it on their own.
 
 What it reports, among others:
 
+- a `version` that is **not valid semver** (error — `pack` and `publish` refuse it)
+- an fgl dependency whose **version constraint cannot be parsed** (error — the constraint is published, so the failure would land on whoever installs the package, not on its author)
 - a `files` or `docs` glob that matches **no files** (warning)
 - a declared `program` with **no matching staged `.42m`** module (warning)
 - a package that would publish with **no assets** — nothing but `fglpkg.json` and files matched only by `docs` (warning; `fglpkg publish` refuses it unless `--allow-empty`)
 - **BDL source under `root` that no `files` pattern staged**, so the package would ship no BDL at all (error — usually a wrong `root` / `files`)
 - **missing publish metadata** — description, license, repository, author (warnings)
+
+### Checking a project manifest: `--consumer`
+
+The checks above judge an `fglpkg.json` as a **package to publish**. A *project* (consumer) manifest — the `fglpkg.json` of a directory that only installs packages — is a different thing, and a plain `fglpkg lint` is the wrong tool for it: in a directory that holds BDL sources it reports the dropped-BDL **error**, plus warnings for the missing description, repository and author, none of which a project owes anybody.
+
+`fglpkg lint --consumer` checks what such a file can actually get wrong and skips the rest:
+
+| Checked | Skipped |
+| --- | --- |
+| manifest structure and field types | staged BDL, `files` / `docs` globs |
+| `version` format | `programs` resolution |
+| fgl dependency constraints | the empty-package check |
+| `registries` routing and `mavenMirror` | publish metadata, keywords, `profile` |
+
+It builds nothing, so it is also the fast check. Use it after hand-editing a project's dependencies:
+
+```bash
+$ fglpkg lint --consumer
+✓ fglpkg.json looks good
+```
+
+`--consumer` is an opt-in: a plain `fglpkg lint` is unchanged and still applies every package check.
 
 ## Deprecating & Relocating Packages
 
