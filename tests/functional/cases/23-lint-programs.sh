@@ -13,8 +13,13 @@ suite "lint programs"
 
 # Writes a manifest whose single program is declared as $1, with the module
 # staged at examples/Demo.42m under the default root.
-_mkprogpkg() {  # _mkprogpkg <declared-program> [root] [module-path]
-  local prog="$1" root="${2:-.}" mod="${3:-examples/Demo.42m}"
+_mkprogpkg() {  # _mkprogpkg <declared-program> [root] [module-path] [import-root]
+  local prog="$1" root="${2:-.}" mod="${3:-examples/Demo.42m}" iroot="${4:-}"
+  local rootblock="  \"root\": \"$root\","
+  if [ -n "$iroot" ]; then
+    rootblock="  \"root\": \"$root\",
+  \"importRoot\": \"$iroot\","
+  fi
   mkdir -p "$(dirname "$mod")"
   printf 'stub-pcode' > "$mod"
   cat > fglpkg.json <<EOF
@@ -25,7 +30,7 @@ _mkprogpkg() {  # _mkprogpkg <declared-program> [root] [module-path]
   "license": "MIT",
   "repository": "https://github.com/example/demo",
   "author": "fglpkg functional tests",
-  "root": "$root",
+$rootblock
   "programs": ["$prog"]
 }
 EOF
@@ -98,3 +103,28 @@ _lint_program_missing() {
   assert_contains "does not resolve to a staged"
 }
 it "lint still warns for a program that was never staged" _lint_program_missing
+
+# importRoot rebases the archive, and PublishCopy rewrites the SHIPPED root to
+# Rel(importRoot, root) — that shipped root is the one the installed manifest
+# carries and cmdBdl joins. With root "build/bin" + importRoot "build" the
+# module stages at "bin/demo/Prog.42m" and the shipped root is "bin", so
+# "demo/Prog" is the spelling bdl can launch. Matching against the AUTHOR's
+# root would strip "build/bin/", never match, and warn about a correct entry.
+_lint_program_import_root() {
+  _mkprogpkg "demo/Prog" "build/bin" "build/bin/demo/Prog.42m" "build"
+  run lint
+  assert_success
+  assert_not_contains "does not resolve to a staged"
+}
+it "lint resolves a program against the shipped root when importRoot rebases the archive" _lint_program_import_root
+
+# Same archive, spelled archive-relative: bdl opens bin/bin/demo/Prog.42m and
+# fails, so this must warn. It is the importRoot twin of the non-default-root
+# archive-relative case above.
+_lint_program_import_root_archive_relative() {
+  _mkprogpkg "bin/demo/Prog" "build/bin" "build/bin/demo/Prog.42m" "build"
+  run lint
+  assert_success
+  assert_contains "does not resolve to a staged"
+}
+it "lint warns for an archive-relative spelling when importRoot rebases the archive" _lint_program_import_root_archive_relative

@@ -152,8 +152,16 @@ func lintProject(m *manifest.Manifest, srcDir string) (*manifest.Report, *builtP
 	// its archive path, which can only widen what a bare name resolves to.
 	moduleFull := make(map[string]bool)
 	moduleBase := make(map[string]bool)
+	// The prefix comes from the SHIPPED root, not the author's `root`, because
+	// the shipped root is the one cmdBdl joins: `importRoot` rebases the archive
+	// and PublishCopy rewrites root to Rel(importRoot, root). With
+	// root "build/bin" + importRoot "build" the module stages at
+	// "bin/demo/Prog.42m" and the installed manifest says root "bin", so
+	// stripping the author's "build/bin/" would never match and every correct
+	// declaration would warn. Without importRoot the two roots are the same
+	// string, so this is a no-op for the ordinary package.
 	rootPrefix := ""
-	if clean := path.Clean(filepath.ToSlash(root)); clean != "." && clean != "/" {
+	if clean := path.Clean(filepath.ToSlash(m.PublishCopy().Root)); clean != "." && clean != "/" {
 		rootPrefix = strings.TrimPrefix(clean, "/") + "/"
 	}
 	stagedBDL := false

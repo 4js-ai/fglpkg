@@ -464,6 +464,63 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 			files:    map[string]string{"Demo.42m": "MAIN\nEND MAIN\n"},
 			wantWarn: true,
 		},
+		{
+			// importRoot rebases the archive and PublishCopy rewrites the SHIPPED
+			// root to Rel(importRoot, root) — here "bin" — and that shipped root
+			// is what the installed manifest carries and cmdBdl joins. Verified
+			// by building this very manifest: the module stages at
+			// "bin/demo/Prog.42m" and the shipped root is "bin".
+			//
+			// bdl demo/Prog: opens <pkg>/bin/demo/Prog.42m — runs. Stripping the
+			// AUTHOR's root ("build/bin/") never matches the archive path, so
+			// this warned until the prefix was taken from the shipped root.
+			name: "root deeper than importRoot, declared relative to the shipped root",
+			manifest: `{
+  "name": "ir1", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "build/bin", "importRoot": "build", "programs": ["demo/Prog"]
+}`,
+			files:    map[string]string{"build/bin/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// Same archive. bdl bin/demo/Prog: opens <pkg>/bin/bin/demo/Prog.42m
+			// — fails. The archive-relative spelling of the row above, and the
+			// importRoot twin of "archive-relative spelling under a non-default
+			// root". Silent while the prefix came from the author's root.
+			name: "root deeper than importRoot, archive-relative spelling still warns",
+			manifest: `{
+  "name": "ir2", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "build/bin", "importRoot": "build", "programs": ["bin/demo/Prog"]
+}`,
+			files:    map[string]string{"build/bin/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: true,
+		},
+		{
+			// Control: root == importRoot collapses the shipped root to ".", so
+			// the archive is "demo/Prog.42m" and bdl demo/Prog runs. This passed
+			// even with the author-root prefix, but only by accident — "build/"
+			// simply never matched the stripped path. Pinned so a future change
+			// to the prefix logic cannot quietly rely on that accident.
+			name: "root equal to importRoot",
+			manifest: `{
+  "name": "ir3", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "root": "build", "importRoot": "build", "programs": ["demo/Prog"]
+}`,
+			files:    map[string]string{"build/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
+		{
+			// Control: importRoot INSIDE root (the `fglpkg init` default shape,
+			// root "." and importRoot "lib"). Both the author's and the shipped
+			// root are ".", so there is no prefix either way. bdl demo/Prog runs.
+			name: "importRoot inside root",
+			manifest: `{
+  "name": "ir4", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "importRoot": "lib", "programs": ["demo/Prog"]
+}`,
+			files:    map[string]string{"lib/demo/Prog.42m": "MAIN\nEND MAIN\n"},
+			wantWarn: false,
+		},
 	}
 
 	for _, tc := range cases {

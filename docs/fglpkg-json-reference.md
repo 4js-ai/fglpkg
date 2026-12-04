@@ -456,6 +456,15 @@ takes. Write the path relative to `root`, not to the archive — under
 `"root": "src"` a module at `src/demo/Prog.42m` is `["demo/Prog"]`, because
 `bdl` looks under `root` for whatever you declare.
 
+With [`importRoot`](#importroot--string) the `root` to count from is the
+**shipped** one, not the one in your source tree: `importRoot` strips its
+prefix from the archive, and the published manifest's `root` is rewritten to
+its path relative to `importRoot`. Under `"root": "build/bin"` and
+`"importRoot": "build"`, a module at `build/bin/demo/Prog.42m` ships as
+`bin/demo/Prog.42m` with a shipped `root` of `"bin"` — so the entry is still
+`["demo/Prog"]`, and spelling it `["bin/demo/Prog"]` is what `bdl` cannot
+launch.
+
 A bare name is still matched by basename wherever the module sits, because it
 is also what keeps a module out of the merged library root (see
 [`generoPackages`](#generopackages--array-of-string)). That leniency is for
