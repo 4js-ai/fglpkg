@@ -44,8 +44,10 @@ func cmdLint(args []string) error {
 
 	// In consumer mode the package is never staged, so the whole build is
 	// skipped rather than built and discarded.
-	report := lintConsumerManifest(m)
-	if !consumer {
+	var report *manifest.Report
+	if consumer {
+		report = lintConsumerManifest(m)
+	} else {
 		report = lintManifest(m, ".")
 	}
 	printLintReport(os.Stdout, report)
@@ -433,14 +435,9 @@ func printLintReport(w io.Writer, r *manifest.Report) {
 // formatDiagnostic renders a single diagnostic as "field: message" (or just
 // the message for whole-manifest findings).
 func formatDiagnostic(d manifest.Diagnostic) string {
-	if d.Field == "" {
-		return d.Message
-	}
-	// Avoid a doubled "field: field: …" when the message already leads with it.
-	if strings.HasPrefix(d.Message, d.Field+":") || strings.HasPrefix(d.Message, d.Field+" ") {
-		return d.Message
-	}
-	return d.Field + ": " + d.Message
+	// The rule itself lives in the manifest package, so `pack` and `publish`
+	// apply the same one to a FormatProblem without copying it here.
+	return manifest.FieldMessage(d.Field, d.Message)
 }
 
 // lintSummaryErr builds the one-line error that drives the non-zero exit and is

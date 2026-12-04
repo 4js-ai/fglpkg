@@ -810,3 +810,77 @@ func TestLintRejectsUnknownFlag(t *testing.T) {
 		t.Errorf("cmdLint --consumer should succeed on a valid manifest: %v", err)
 	}
 }
+
+// TestLintConsumerModeStillChecksRouting pins what consumer mode KEEPS. The
+// user guide lists registry routing as checked, but every other consumer test
+// asserts something the mode drops, so removing the m.lintRouting(r) call
+// turned a project with an undeclared defaultRegistry into "looks good" and the
+// whole suite stayed green (PR #114 review, mutant B7).
+func TestLintConsumerModeStillChecksRouting(t *testing.T) {
+	writeLintProject(t, map[string]string{
+		"fglpkg.json": `{
+  "name": "p", "version": "0.1.0",
+  "defaultRegistry": "no-such-registry",
+  "dependencies": { "fgl": {} }
+}`,
+	})
+	r := loadConsumerReport(t)
+	if len(r.Warnings())+len(r.Errors()) == 0 {
+		t.Error("consumer mode reported nothing for a defaultRegistry no registries entry declares")
+	}
+}
+
+// TestLintConsumerModeChecksEveryDependencyBlock pins that the mode reads all
+// three scopes, not just prod: a project's devDependencies are the ones it
+// most often hand-edits.
+func TestLintConsumerModeChecksEveryDependencyBlock(t *testing.T) {
+	for _, field := range []string{"dependencies", "devDependencies", "optionalDependencies"} {
+		t.Run(field, func(t *testing.T) {
+			writeLintProject(t, map[string]string{
+				"fglpkg.json": `{
+  "name": "p", "version": "0.1.0",
+  "` + field + `": { "fgl": { "my-utils": "not-a-constraint" } }
+}`,
+			})
+			r := loadConsumerReport(t)
+			if !contains(errorFields(r), field) {
+				t.Errorf("consumer mode did not report %s: %+v", field, r.Errors())
+			}
+		})
+	}
+}
+
+// TestLintDoesNotDoubleTheMissingVersion pins that an ABSENT version is
+// reported once, by Validate, and not a second time as a malformed value.
+func TestLintDoesNotDoubleTheMissingVersion(t *testing.T) {
+	writeLintProject(t, map[string]string{
+		"fglpkg.json": `{ "name": "p", "dependencies": { "fgl": {} } }`,
+	})
+	r := loadConsumerReport(t)
+	if n := len(r.Errors()); n != 1 {
+		t.Errorf("a missing version produced %d errors, want 1: %+v", n, r.Errors())
+	}
+}
+
+// TestLintConsumerFlagRoutesToConsumerMode pins the routing inside cmdLint
+// itself, not just the two report builders. Every other consumer test calls
+// lintConsumerManifest directly, so replacing the whole branch with the package
+// pass left the suite green (mutant M4). The fixture is one package mode
+// ERRORS on — BDL source under root that no "files" pattern staged — so the two
+// modes cannot both pass it.
+func TestLintConsumerFlagRoutesToConsumerMode(t *testing.T) {
+	files := map[string]string{
+		"fglpkg.json": `{ "name": "p", "version": "0.1.0", "dependencies": { "fgl": {} } }`,
+		"app.4gl":     "MAIN\nEND MAIN\n",
+	}
+
+	writeLintProject(t, files)
+	if err := cmdLint([]string{"--consumer"}); err != nil {
+		t.Errorf("--consumer must not run the package checks: %v", err)
+	}
+
+	writeLintProject(t, files)
+	if err := cmdLint(nil); err == nil {
+		t.Error("plain lint must still report the dropped BDL source")
+	}
+}

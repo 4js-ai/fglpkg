@@ -41,8 +41,13 @@ EOF
   run pack --list
   assert_failure
   assert_contains "is not valid semver"
+  # pack checks the formats itself, BEFORE the staging walk, so the author gets
+  # the plain line rather than a validation report wrapped around it. Dropping
+  # that block leaves pack still exiting 1 (enforceLint catches the same
+  # problem), so only the wording can pin it (PR #114 review, mutant B1).
+  assert_not_contains "failed validation"
 }
-it "pack refuses the same version" _agree_version_pack
+it "pack refuses the same version, in its own plain wording" _agree_version_pack
 
 # --- a dependency constraint nobody can resolve ------------------------------
 #
@@ -76,8 +81,11 @@ EOF
   run pack --list
   assert_failure
   assert_contains "my-utils"
+  assert_not_contains "failed validation"
+  # The block the problem sits in, so the author knows which one to edit.
+  assert_contains "dependencies:"
 }
-it "pack refuses the same constraint" _agree_constraint_pack
+it "pack refuses the same constraint, and names the block" _agree_constraint_pack
 
 # A constraint install resolves must still pass: the check delegates to the
 # resolver's own parser, so this guards against inventing a stricter opinion.
@@ -142,3 +150,82 @@ EOF
   assert_contains "my-utils"
 }
 it "lint --consumer rejects an unresolvable constraint" _consumer_bad_constraint
+
+# --- the block a problem belongs to ------------------------------------------
+#
+# DependencyField exists so a diagnostic names the key the author actually
+# wrote. lint printed it; pack and publish dropped it, so one line stood for
+# dependencies, devDependencies and optionalDependencies alike (PR #114 review).
+
+_names_dev_block() {
+  _mkmanifest <<'EOF'
+{
+  "name": "devtest", "version": "1.0.0",
+  "description": "d", "license": "MIT",
+  "repository": "https://github.com/example/d", "author": "a",
+  "devDependencies": { "fgl": { "fglunit": "not-a-semver" } }
+}
+EOF
+  run lint
+  assert_failure
+  assert_contains "devDependencies:"
+  run pack --list
+  assert_failure
+  assert_contains "devDependencies:"
+}
+it "lint and pack both name devDependencies as the block at fault" _names_dev_block
+
+# --- a blank constraint ------------------------------------------------------
+#
+# ParseConstraint reads a blank as "match any", so a blank constraint silently
+# resolves to the latest version. The string form trimmed; the object form
+# tested == "" only, so {"version": "   "} loaded, linted clean and installed
+# as latest (PR #114 review).
+
+_blank_object_constraint() {
+  cat > fglpkg.json <<'EOF'
+{
+  "name": "myproject", "version": "0.1.0",
+  "dependencies": { "fgl": { "my-utils": { "version": "   " } } }
+}
+EOF
+  run lint --consumer
+  assert_failure
+  assert_contains "my-utils"
+}
+it "a blank constraint in the object form is refused, not read as match-any" _blank_object_constraint
+
+# The control: the object form is not broken, registry pin and all.
+_object_constraint_ok() {
+  cat > fglpkg.json <<'EOF'
+{
+  "name": "myproject", "version": "0.1.0",
+  "registries": [ { "name": "acme", "type": "artifactory", "url": "https://example.invalid/r", "repoKey": "generic-local", "priority": 2 } ],
+  "dependencies": { "fgl": { "my-utils": { "version": "^1.0.0", "registry": "acme" } } }
+}
+EOF
+  run lint --consumer
+  assert_success
+}
+it "lint --consumer accepts a real constraint in the object form" _object_constraint_ok
+
+# --- what --consumer does NOT relax ------------------------------------------
+#
+# The mode skips the package checks, not the structural ones. Documented in the
+# user guide and in `fglpkg help lint`, because install/env/list accept a
+# manifest with neither field and a --consumer CI gate does not.
+
+_consumer_still_requires_version() {
+  cat > fglpkg.json <<'EOF'
+{
+  "name": "myproject",
+  "dependencies": { "fgl": {} }
+}
+EOF
+  run lint --consumer
+  assert_failure
+  assert_contains "missing required field: version"
+  # Reported ONCE: an absent version is a missing field, not a malformed value.
+  assert_not_contains "is not valid semver"
+}
+it "lint --consumer still requires version, and says so once" _consumer_still_requires_version

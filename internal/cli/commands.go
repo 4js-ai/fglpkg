@@ -502,7 +502,9 @@ gate CI.
 Reports (among others):
   - malformed or mistyped manifest fields, named in plain language
   - a 'version' that is not semver, and an fgl dependency whose version
-    constraint cannot be parsed (error — the constraint reaches consumers)
+    constraint cannot be parsed (error — a 'dependencies' or
+    'optionalDependencies' constraint reaches consumers; a 'devDependencies'
+    one is stripped on publish and only breaks your own install)
   - a 'files' or 'docs' pattern that matches no files
   - a declared 'program' with no matching staged .42m module
   - a package that would publish with no assets — only fglpkg.json and files
@@ -523,6 +525,10 @@ to publish, so a project manifest is reported for having no staged BDL and no
 publish metadata — neither of which it owes anybody. --consumer checks what
 such a file can get wrong (structure, 'version', dependency constraints,
 registry routing) and skips the package checks. It builds nothing.
+
+'name' and 'version' are still required, and 'version' must still be semver:
+--consumer relaxes what a manifest must contain to be a good PACKAGE, not the
+structural checks every fglpkg.json passes.
 `,
 	},
 	{

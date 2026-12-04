@@ -207,6 +207,15 @@ Two tiers of validation run on top of parsing:
    that must be non-empty to publish: `description`, `license`, `repository`,
    `author`. All missing fields are reported in one message.
 
+Alongside both sits **`FormatProblems()`**, the single definition of the
+*format* rules — a `version` that is not semver, and an fgl dependency whose
+version constraint will not parse. `lint`, `pack` and `publish` all read it, so
+they cannot disagree about whether a manifest is well-formed: `lint` reports
+each problem as an error named for its field, `pack` prints it and stops before
+staging, and `ValidateForPublish()` folds it into the publish message. These are
+checks on *values*, as against `Validate()`'s checks on structure, so an absent
+`version` is reported by `Validate()` and a malformed one here.
+
 > The JSON Schema in [schema/](../schema/fglpkg.schema.json) is purely an
 > editor aid for autocomplete and inline hints. The CLI's parser is
 > authoritative; if the schema and CLI ever disagree, that is a bug worth

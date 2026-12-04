@@ -1277,7 +1277,7 @@ The same validation runs automatically inside `fglpkg pack` and `fglpkg publish`
 What it reports, among others:
 
 - a `version` that is **not valid semver** (error — `pack` and `publish` refuse it)
-- an fgl dependency whose **version constraint cannot be parsed** (error — the constraint is published, so the failure would land on whoever installs the package, not on its author)
+- an fgl dependency whose **version constraint cannot be parsed** (error). In `dependencies` and `optionalDependencies` the constraint is published, so the failure lands on whoever installs the package rather than on its author; `devDependencies` are stripped from the published manifest, so a bad one there only breaks your own `install`. An unparseable **optional** constraint is an error here even though `install` merely skips the dependency with a warning — otherwise a typo silently switches it off for every consumer
 - a `files` or `docs` glob that matches **no files** (warning)
 - a declared `program` with **no matching staged `.42m`** module (warning)
 - a package that would publish with **no assets** — nothing but `fglpkg.json` and files matched only by `docs` (warning; `fglpkg publish` refuses it unless `--allow-empty`)
@@ -1296,6 +1296,8 @@ The checks above judge an `fglpkg.json` as a **package to publish**. A *project*
 | `version` format | `programs` resolution |
 | fgl dependency constraints | the empty-package check |
 | `registries` routing and `mavenMirror` | publish metadata, keywords, `profile` |
+
+**`name` and `version` are still required**, and `version` must still be semver: `--consumer` relaxes what a manifest must *contain* to be a good package, not the structural checks every `fglpkg.json` passes. `fglpkg init` always writes both, so this only bites a hand-written project manifest — which `install`, `env` and `list` accept without either, so a `--consumer` gate in CI is stricter than the commands that read the file.
 
 It builds nothing, so it is also the fast check. Use it after hand-editing a project's dependencies:
 

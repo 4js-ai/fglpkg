@@ -351,7 +351,12 @@ func (d *Dependencies) UnmarshalJSON(data []byte) error {
 					name, err,
 				)
 			}
-			if obj.Version == "" {
+			// TrimSpace, like the string form above and for the same reason:
+			// a blank constraint is read by ParseConstraint as "match any" and
+			// silently resolves to the latest version. Testing == "" alone let
+			// {"version": "   "} through, which `lint` then called good and
+			// `install` quietly resolved to latest (PR #114 review).
+			if strings.TrimSpace(obj.Version) == "" {
 				return fmt.Errorf(`invalid "dependencies.fgl.%s": the object form requires "version"`, name)
 			}
 			d.FGL[name] = obj.Version
@@ -1105,6 +1110,29 @@ type FormatProblem struct {
 	Message string
 }
 
+// String renders the problem as one diagnostic line, prefixed with the field
+// it belongs to. `lint` prints the field; `pack` and `publish` printed the
+// message alone, so one line stood for "dependencies", "devDependencies" and
+// "optionalDependencies" alike and the author could not tell which block held
+// the typo (PR #114 review). Both now call this.
+func (p FormatProblem) String() string { return FieldMessage(p.Field, p.Message) }
+
+// FieldMessage prefixes a diagnostic message with the manifest field it belongs
+// to, and is the one definition of that rule: the CLI's report formatter and
+// FormatProblem.String both call it, so a field-named diagnostic reads the same
+// however it reaches the user. An empty field, or a message that already leads
+// with the field, is returned unchanged.
+func FieldMessage(field, message string) string {
+	if field == "" {
+		return message
+	}
+	// Avoid a doubled "field: field: …" when the message already leads with it.
+	if strings.HasPrefix(message, field+":") || strings.HasPrefix(message, field+" ") {
+		return message
+	}
+	return field + ": " + message
+}
+
 // FormatProblems returns every malformed-value problem in the manifest.
 //
 // This is the SINGLE definition of the format rules that `lint`, `pack` and
@@ -1120,15 +1148,30 @@ type FormatProblem struct {
 // already treats, or must treat, as an error:
 //
 //   - version must be semver, because `pack` and `publish` refuse it otherwise.
-//   - every fgl dependency constraint must parse, because the value is handed
-//     to consumers: a package publishes happily with a constraint nobody can
-//     resolve, and the failure lands on whoever installs it, not on its author.
+//     A MISSING version is not reported here — Validate already reports it as a
+//     missing required field, and this type is about values that do not parse,
+//     not values that are absent (reporting both made `lint` print two errors
+//     for one cause).
+//   - every fgl dependency constraint must parse. In `dependencies` and
+//     `optionalDependencies` the value is handed to consumers: a package
+//     publishes happily with a constraint nobody can resolve, and the failure
+//     lands on whoever installs it, not on its author. `devDependencies` are
+//     stripped by PublishCopy and never reach a consumer, so there a bad
+//     constraint only breaks the author's own `install` — still worth refusing,
+//     but for the smaller reason.
 //
 // The constraint test is semver.ParseConstraint itself — the same function the
-// resolver calls — so a constraint `install` accepts cannot be rejected here.
+// resolver calls — so a constraint `install` resolves cannot be rejected here.
 // That includes "*" and "latest", which ParseConstraint reads as match-any. An
-// empty constraint never reaches this point: UnmarshalJSON rejects "" and null
-// outright, so match-any has to be spelled.
+// empty constraint never reaches this point: UnmarshalJSON rejects "", null and
+// all-blank in both the string and the object form, so match-any has to be
+// spelled.
+//
+// One deliberate asymmetry with `install`: an OPTIONAL dependency whose
+// constraint does not parse is not fatal to `install`, which skips it with a
+// warning (resolver.skipOptional). It is still an error here, because the
+// alternative is that a typo silently switches the dependency off for every
+// consumer and nothing ever says so.
 //
 // The package NAME is checked only by `publish` (ValidateForPublish), not here:
 // `pack` does not enforce it, and a consumer manifest is not bound by the
@@ -1136,7 +1179,10 @@ type FormatProblem struct {
 func (m *Manifest) FormatProblems() []FormatProblem {
 	var problems []FormatProblem
 
-	if !semver.ValidateVersion(strings.TrimSpace(m.Version)) {
+	// TrimSpace so a padded " 1.2.3 " is judged on its value, matching the
+	// check `pack` carried before this became shared. An absent version is
+	// Validate's to report, not this function's (see the doc comment).
+	if m.Version != "" && !semver.ValidateVersion(strings.TrimSpace(m.Version)) {
 		problems = append(problems, FormatProblem{
 			Field: "version",
 			Message: fmt.Sprintf(
@@ -1204,7 +1250,7 @@ func (m *Manifest) ValidateForPublish() error {
 	// The version format and the dependency constraints come from the shared
 	// definition, so publish cannot drift from lint and pack (GIS-631).
 	for _, p := range m.FormatProblems() {
-		problems = append(problems, "  - "+p.Message)
+		problems = append(problems, "  - "+p.String())
 	}
 	if len(problems) == 0 {
 		return nil

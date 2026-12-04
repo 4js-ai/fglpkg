@@ -60,7 +60,7 @@ func cmdPack(args []string) error {
 	if problems := m.FormatProblems(); len(problems) > 0 {
 		msgs := make([]string, 0, len(problems))
 		for _, p := range problems {
-			msgs = append(msgs, p.Message)
+			msgs = append(msgs, p.String())
 		}
 		return fmt.Errorf("%s", strings.Join(msgs, "\n"))
 	}
