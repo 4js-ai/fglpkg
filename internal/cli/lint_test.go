@@ -553,3 +553,334 @@ func TestLintProgramResolutionSpellings(t *testing.T) {
 		})
 	}
 }
+
+// loadConsumerReport loads the fixture manifest and runs the consumer pass.
+func loadConsumerReport(t *testing.T) *manifest.Report {
+	t.Helper()
+	m, err := manifest.Load(".")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return lintConsumerManifest(m)
+}
+
+// errorFields collects the Field of every error diagnostic.
+func errorFields(r *manifest.Report) []string {
+	var out []string
+	for _, d := range r.Errors() {
+		out = append(out, d.Field)
+	}
+	return out
+}
+
+// TestLintPackPublishAgreeOnFormats pins the GIS-631 contract: a malformed
+// value is an error in ALL THREE of lint, pack and publish, never in only some
+// of them.
+//
+// The bug was a duplicated check. `publish` validated the version format,
+// GIS-374 gave `pack` its own copy, and `lint` — the command whose entire job
+// is to predict what the other two will say — had neither, so it called a
+// manifest good that `pack` then refused. This test asserts the three verdicts
+// together rather than lint's alone, because a test of lint alone is exactly
+// what would have passed while the bug was live.
+func TestLintPackPublishAgreeOnFormats(t *testing.T) {
+	cases := []struct {
+		name      string
+		manifest  string
+		wantField string // "" = no format problem expected
+		wantMsg   string
+	}{
+		{
+			name: "version is not semver",
+			manifest: `{
+  "name": "vers", "version": "1.2", "dependencies": { "fgl": {} }
+}`,
+			wantField: "version",
+			wantMsg:   `version "1.2" is not valid semver`,
+		},
+		{
+			name: "dependency constraint does not parse",
+			manifest: `{
+  "name": "dep", "version": "1.0.0",
+  "dependencies": { "fgl": { "my-utils": "not-a-semver" } }
+}`,
+			wantField: "dependencies",
+			// The message must name the dependency: "invalid constraint" alone
+			// does not say WHICH of them to go and fix.
+			wantMsg: `dependency "my-utils"`,
+		},
+		{
+			// devDependencies are resolved by the same resolver, so a broken
+			// constraint there is just as unresolvable — and the field name in
+			// the message has to be the key the author wrote, not "dependencies".
+			name: "devDependencies constraint does not parse",
+			manifest: `{
+  "name": "devdep", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "devDependencies": { "fgl": { "fglunit": "wat" } }
+}`,
+			wantField: "devDependencies",
+			wantMsg:   `dependency "fglunit"`,
+		},
+		{
+			name: "optionalDependencies constraint does not parse",
+			manifest: `{
+  "name": "optdep", "version": "1.0.0", "dependencies": { "fgl": {} },
+  "optionalDependencies": { "fgl": { "extra": "nope" } }
+}`,
+			wantField: "optionalDependencies",
+			wantMsg:   `dependency "extra"`,
+		},
+		{
+			name: "a well-formed manifest has no format problem",
+			manifest: `{
+  "name": "good", "version": "1.0.0",
+  "dependencies": { "fgl": { "my-utils": "^1.2.3" } }
+}`,
+			wantField: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writeLintProject(t, map[string]string{
+				"fglpkg.json":       tc.manifest,
+				"examples/Demo.42m": "stub",
+			})
+			m, err := manifest.Load(".")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			// 1. The shared definition.
+			problems := m.FormatProblems()
+			if tc.wantField == "" {
+				if len(problems) != 0 {
+					t.Fatalf("FormatProblems() = %+v, want none", problems)
+				}
+			} else {
+				if len(problems) != 1 {
+					t.Fatalf("FormatProblems() = %+v, want exactly 1", problems)
+				}
+				if problems[0].Field != tc.wantField {
+					t.Errorf("problem field = %q, want %q", problems[0].Field, tc.wantField)
+				}
+				if !strings.Contains(problems[0].Message, tc.wantMsg) {
+					t.Errorf("problem message %q should contain %q", problems[0].Message, tc.wantMsg)
+				}
+			}
+
+			// 2. lint reports it as an ERROR (not a warning: pack exits non-zero).
+			r := lintManifest(m, ".")
+			gotLint := contains(errorFields(r), tc.wantField)
+			if tc.wantField != "" && !gotLint {
+				t.Errorf("lint errors = %+v, want one on field %q", r.Errors(), tc.wantField)
+			}
+			if tc.wantField == "" && r.HasErrors() {
+				t.Errorf("lint reported errors on a good manifest: %+v", r.Errors())
+			}
+
+			// 3. publish refuses it, with the same sentence.
+			err = m.ValidateForPublish()
+			if tc.wantField == "" {
+				// A good-but-incomplete manifest still fails publish for its
+				// missing metadata; it must not fail for a FORMAT problem.
+				if err != nil && strings.Contains(err.Error(), "not valid semver") {
+					t.Errorf("ValidateForPublish reported a format problem on a good manifest: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("ValidateForPublish() = nil, want an error")
+				}
+				if !strings.Contains(err.Error(), tc.wantMsg) {
+					t.Errorf("ValidateForPublish error %q should contain %q", err.Error(), tc.wantMsg)
+				}
+			}
+		})
+	}
+}
+
+// TestLintAcceptsEveryConstraintInstallAccepts is the guard on the other side
+// of GIS-631: validating constraints must not start refusing manifests that
+// resolve today. The check delegates to semver.ParseConstraint, the function
+// the resolver itself calls, so this pins that delegation rather than a
+// second, drifting opinion about what a constraint may look like.
+//
+// "" and null are absent on purpose: UnmarshalJSON rejects them before any of
+// this runs, so match-any has to be spelled "*" or "latest".
+func TestLintAcceptsEveryConstraintInstallAccepts(t *testing.T) {
+	for _, c := range []string{
+		"^1.2.3", "~1.2", ">=1.0 <2.0", "1.2.3", "*", "latest",
+		">=1.0.0 || <0.5.0", "1.x", ">1.0.0-beta.1", "  ^2.0.0  ",
+	} {
+		t.Run(c, func(t *testing.T) {
+			writeLintProject(t, map[string]string{
+				"fglpkg.json": `{
+  "name": "c", "version": "1.0.0",
+  "dependencies": { "fgl": { "dep": "` + c + `" } }
+}`,
+				"examples/Demo.42m": "stub",
+			})
+			m, err := manifest.Load(".")
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if p := m.FormatProblems(); len(p) != 0 {
+				t.Errorf("constraint %q was rejected: %+v", c, p)
+			}
+		})
+	}
+}
+
+// TestLintConsumerMode pins the third half of GIS-631: a project (consumer)
+// manifest could not be checked at all, because `lint` judged every fglpkg.json
+// as a package to publish.
+func TestLintConsumerMode(t *testing.T) {
+	// What `fglpkg init --yes` writes, in a directory that holds BDL sources.
+	initManifest := `{
+  "name": "myproject", "version": "0.1.0", "license": "UNLICENSED",
+  "dependencies": {}
+}`
+
+	t.Run("package mode errors on an init manifest beside BDL source", func(t *testing.T) {
+		writeLintProject(t, map[string]string{
+			"fglpkg.json": initManifest,
+			"app.4gl":     "MAIN\nEND MAIN\n",
+		})
+		r := loadLintReport(t)
+		if !r.HasErrors() {
+			t.Fatal("package mode should still report the dropped-BDL error; " +
+				"consumer mode is an opt-in, not a relaxation of the default")
+		}
+	})
+
+	t.Run("consumer mode accepts it", func(t *testing.T) {
+		writeLintProject(t, map[string]string{
+			"fglpkg.json": initManifest,
+			"app.4gl":     "MAIN\nEND MAIN\n",
+		})
+		r := loadConsumerReport(t)
+		if r.HasErrors() {
+			t.Errorf("consumer mode should exit clean: %+v", r.Errors())
+		}
+		// Publish metadata is nobody's business for a manifest that is never
+		// published — these warnings are the noise that made the check useless.
+		for _, f := range []string{"description", "repository", "author", "license"} {
+			if contains(warningFields(r), f) {
+				t.Errorf("consumer mode should not warn about publish metadata %q (warnings: %+v)", f, r.Warnings())
+			}
+		}
+	})
+
+	t.Run("consumer mode still rejects a bad constraint", func(t *testing.T) {
+		writeLintProject(t, map[string]string{
+			"fglpkg.json": `{
+  "name": "myproject", "version": "0.1.0",
+  "dependencies": { "fgl": { "my-utils": "not-a-semver" } }
+}`,
+			"app.4gl": "MAIN\nEND MAIN\n",
+		})
+		r := loadConsumerReport(t)
+		if !contains(errorFields(r), "dependencies") {
+			t.Errorf("consumer mode must report an unresolvable constraint: %+v", r.Errors())
+		}
+	})
+
+	t.Run("consumer mode still rejects a bad version", func(t *testing.T) {
+		writeLintProject(t, map[string]string{
+			"fglpkg.json": `{ "name": "myproject", "version": "0.1", "dependencies": {} }`,
+			"app.4gl":     "MAIN\nEND MAIN\n",
+		})
+		r := loadConsumerReport(t)
+		if !contains(errorFields(r), "version") {
+			t.Errorf("consumer mode must report a malformed version: %+v", r.Errors())
+		}
+	})
+}
+
+// TestLintRejectsUnknownFlag keeps --consumer from swallowing typos.
+func TestLintRejectsUnknownFlag(t *testing.T) {
+	writeLintProject(t, map[string]string{
+		"fglpkg.json":       `{ "name": "x", "version": "1.0.0", "dependencies": {} }`,
+		"examples/Demo.42m": "stub",
+	})
+	if err := cmdLint([]string{"--consumerr"}); err == nil {
+		t.Error("cmdLint should reject an unknown flag")
+	}
+	if err := cmdLint([]string{"--consumer"}); err != nil {
+		t.Errorf("cmdLint --consumer should succeed on a valid manifest: %v", err)
+	}
+}
+
+// TestLintConsumerModeStillChecksRouting pins what consumer mode KEEPS. The
+// user guide lists registry routing as checked, but every other consumer test
+// asserts something the mode drops, so removing the m.lintRouting(r) call
+// turned a project with an undeclared defaultRegistry into "looks good" and the
+// whole suite stayed green (PR #114 review, mutant B7).
+func TestLintConsumerModeStillChecksRouting(t *testing.T) {
+	writeLintProject(t, map[string]string{
+		"fglpkg.json": `{
+  "name": "p", "version": "0.1.0",
+  "defaultRegistry": "no-such-registry",
+  "dependencies": { "fgl": {} }
+}`,
+	})
+	r := loadConsumerReport(t)
+	if len(r.Warnings())+len(r.Errors()) == 0 {
+		t.Error("consumer mode reported nothing for a defaultRegistry no registries entry declares")
+	}
+}
+
+// TestLintConsumerModeChecksEveryDependencyBlock pins that the mode reads all
+// three scopes, not just prod: a project's devDependencies are the ones it
+// most often hand-edits.
+func TestLintConsumerModeChecksEveryDependencyBlock(t *testing.T) {
+	for _, field := range []string{"dependencies", "devDependencies", "optionalDependencies"} {
+		t.Run(field, func(t *testing.T) {
+			writeLintProject(t, map[string]string{
+				"fglpkg.json": `{
+  "name": "p", "version": "0.1.0",
+  "` + field + `": { "fgl": { "my-utils": "not-a-constraint" } }
+}`,
+			})
+			r := loadConsumerReport(t)
+			if !contains(errorFields(r), field) {
+				t.Errorf("consumer mode did not report %s: %+v", field, r.Errors())
+			}
+		})
+	}
+}
+
+// TestLintDoesNotDoubleTheMissingVersion pins that an ABSENT version is
+// reported once, by Validate, and not a second time as a malformed value.
+func TestLintDoesNotDoubleTheMissingVersion(t *testing.T) {
+	writeLintProject(t, map[string]string{
+		"fglpkg.json": `{ "name": "p", "dependencies": { "fgl": {} } }`,
+	})
+	r := loadConsumerReport(t)
+	if n := len(r.Errors()); n != 1 {
+		t.Errorf("a missing version produced %d errors, want 1: %+v", n, r.Errors())
+	}
+}
+
+// TestLintConsumerFlagRoutesToConsumerMode pins the routing inside cmdLint
+// itself, not just the two report builders. Every other consumer test calls
+// lintConsumerManifest directly, so replacing the whole branch with the package
+// pass left the suite green (mutant M4). The fixture is one package mode
+// ERRORS on — BDL source under root that no "files" pattern staged — so the two
+// modes cannot both pass it.
+func TestLintConsumerFlagRoutesToConsumerMode(t *testing.T) {
+	files := map[string]string{
+		"fglpkg.json": `{ "name": "p", "version": "0.1.0", "dependencies": { "fgl": {} } }`,
+		"app.4gl":     "MAIN\nEND MAIN\n",
+	}
+
+	writeLintProject(t, files)
+	if err := cmdLint([]string{"--consumer"}); err != nil {
+		t.Errorf("--consumer must not run the package checks: %v", err)
+	}
+
+	writeLintProject(t, files)
+	if err := cmdLint(nil); err == nil {
+		t.Error("plain lint must still report the dropped BDL source")
+	}
+}

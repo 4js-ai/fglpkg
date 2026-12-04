@@ -11,7 +11,6 @@ import (
 
 	"github.com/4js-mikefolcher/fglpkg/internal/genero"
 	"github.com/4js-mikefolcher/fglpkg/internal/manifest"
-	"github.com/4js-mikefolcher/fglpkg/internal/semver"
 )
 
 // cmdPack produces the publishable zip without uploading it anywhere, so
@@ -52,14 +51,18 @@ func cmdPack(args []string) error {
 		return fmt.Errorf("manifest is invalid: %w", err)
 	}
 	// pack builds the same artifact publish would upload, so it applies the same
-	// strict version check publish does (ValidateForPublish) — otherwise a bogus
-	// version silently flows into a local zip and only fails later at publish
-	// (GIS-374).
-	if !semver.ValidateVersion(strings.TrimSpace(m.Version)) {
-		return fmt.Errorf(
-			`version %q is not valid semver (expected MAJOR.MINOR.PATCH[-prerelease], e.g. "1.2.3")`,
-			m.Version,
-		)
+	// format checks publish does — otherwise a bogus version silently flows into
+	// a local zip and only fails later at publish (GIS-374). These come from the
+	// shared definition rather than a copy of it, which is what let `lint` drift
+	// away from both (GIS-631). enforceLint below would now also catch them, as
+	// a validation report; checking here keeps the plain message pack has always
+	// printed, and prints it before the staging walk.
+	if problems := m.FormatProblems(); len(problems) > 0 {
+		msgs := make([]string, 0, len(problems))
+		for _, p := range problems {
+			msgs = append(msgs, p.String())
+		}
+		return fmt.Errorf("%s", strings.Join(msgs, "\n"))
 	}
 	built, err := enforceLint(m, ".")
 	if err != nil {

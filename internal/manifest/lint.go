@@ -83,6 +83,9 @@ func (r *Report) bySeverity(sev Severity) []Diagnostic {
 //
 //   - Structural problems: surfaced from Validate() as a single error
 //     diagnostic (Validate is fail-fast, so at most one is reported per run).
+//   - Malformed values (FormatProblems): errors, because `pack` and `publish`
+//     exit non-zero on them. Reporting them as warnings would recreate the bug
+//     this shared definition exists to close (GIS-631).
 //   - Missing publish-readiness fields (description, license, repository,
 //     author): warnings, so `lint` stays useful mid-development while
 //     `publish` continues to treat them as hard errors via ValidateForPublish.
@@ -91,9 +94,45 @@ func (r *Report) bySeverity(sev Severity) []Diagnostic {
 // Filesystem-derived diagnostics (zero-match globs, unresolved programs,
 // missing modules, nonexistent root/importRoot) are added separately by the
 // CLI layer, which owns the staging/walk primitives.
-func (m *Manifest) LintInto(r *Report) {
+func (m *Manifest) LintInto(r *Report) { m.lintInto(r, false) }
+
+// LintConsumerInto appends the diagnostics that apply to a PROJECT (consumer)
+// manifest: the fglpkg.json of a directory that only installs packages, as the
+// fglpkg.json reference calls it.
+//
+// It reports what such a file can actually get wrong — structure, the version
+// format, dependency constraints, registry routing — and nothing that only
+// makes sense for a package someone publishes. Without it there was no way to
+// check a consumer manifest at all: `lint` judges every fglpkg.json as a
+// package, so in a directory holding BDL sources it reported the "BDL source
+// exists but none was staged" ERROR plus warnings for the missing description,
+// repository and author, none of which a consumer owes anybody (GIS-631).
+//
+// Skipped here, and why each is a package-only question:
+//   - publish metadata (description, license, repository, author): nobody
+//     consumes a consumer manifest, so there is no one to tell.
+//   - duplicate keywords: publish metadata too.
+//   - duplicate profile entries: `profile` stages files INTO a package.
+//
+// The caller skips the staging build entirely, which is what removes the
+// zero-match glob, program-resolution, dropped-BDL and empty-package findings.
+func (m *Manifest) LintConsumerInto(r *Report) { m.lintInto(r, true) }
+
+func (m *Manifest) lintInto(r *Report, consumer bool) {
 	if err := m.Validate(); err != nil {
 		r.Errorf("", "%s", err.Error())
+	}
+
+	// Malformed values, from the one definition `pack` and `publish` also use,
+	// so `lint` can no longer pass a manifest they refuse (GIS-631). Errors, not
+	// warnings: both of the others exit non-zero on these.
+	for _, p := range m.FormatProblems() {
+		r.Errorf(p.Field, "%s", p.Message)
+	}
+
+	if consumer {
+		m.lintRouting(r)
+		return
 	}
 
 	for _, f := range publishRequiredFields {
@@ -120,10 +159,16 @@ func (m *Manifest) LintInto(r *Report) {
 		r.Warnf("profile", "duplicate profile file(s): %s", strings.Join(dups, ", "))
 	}
 
-	// Routing config (registries + the defaults/mirror that reference them),
-	// validated as the checked-in project layer in isolation so it stays portable
-	// across machines (GIS-368). config owns the rule; we map its findings to the
-	// report's error/warning severities.
+	m.lintRouting(r)
+}
+
+// lintRouting maps config's routing findings into the report. Routing config
+// (registries + the defaults/mirror that reference them) is validated as the
+// checked-in project layer in isolation so it stays portable across machines
+// (GIS-368). config owns the rule; we map its findings to the report's
+// error/warning severities. It applies to a consumer manifest too — naming the
+// registries a project installs from is exactly a consumer's business.
+func (m *Manifest) lintRouting(r *Report) {
 	for _, d := range config.LintProjectRouting(m.Registries, m.DefaultRegistry, m.DefaultConsumeRegistry, m.MavenMirror) {
 		if d.Warning {
 			r.Warnf(d.Field, "%s", d.Message)

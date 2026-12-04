@@ -428,6 +428,7 @@ fglpkg audit                             # Scan installed Java JARs for CVEs (OS
                                          #   failures; web-component front-end deps not yet scanned
 fglpkg sbom                              # Emit a CycloneDX SBOM from fglpkg-lock.json
 fglpkg lint                              # Validate fglpkg.json before packing or publishing (alias: check)
+fglpkg lint --consumer                   # Validate a PROJECT manifest instead of a package
 fglpkg pack                              # Build the publishable zip without uploading
 fglpkg completion bash                   # Print shell completion script
 
