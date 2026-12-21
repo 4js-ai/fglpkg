@@ -45,7 +45,7 @@
       "image": "golang:1.27",
       "runner": [],
       "script": [
-        "mkdir -p reports && echo failure > reports/build-status && if ( set -e; go mod download; go build ./...; go vet ./...; mkdir -p reports; go test -race -json ./... > reports/go-test.json ); then echo success > reports/build-status; fi"
+        "mkdir -p reports && echo failure > reports/build-status && if ( set -e; go mod download; go build ./...; go vet ./...; mkdir -p reports .gotmp; GOTMPDIR=\"$PWD/.gotmp\" GIT_CEILING_DIRECTORIES=\"$PWD\" go test -race -json ./... > reports/go-test.json ); then echo success > reports/build-status; fi"
       ],
       "needs": [],
       "condition": {
