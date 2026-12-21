@@ -13,7 +13,7 @@
     ],
     "test": [
       "mkdir -p reports",
-      "go test -json ./... > reports/go-test.json"
+      "go test -race -json ./... > reports/go-test.json"
     ],
     "lint": [
       "go vet ./..."
