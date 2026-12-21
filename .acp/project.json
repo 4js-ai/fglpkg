@@ -12,8 +12,8 @@
       "go build ./..."
     ],
     "test": [
-      "mkdir -p reports",
-      "go test -race -json ./... > reports/go-test.json"
+      "mkdir -p reports .gotmp",
+      "GOTMPDIR=\"$PWD/.gotmp\" GIT_CEILING_DIRECTORIES=\"$PWD\" go test -race -json ./... > reports/go-test.json"
     ],
     "lint": [
       "go vet ./..."
