@@ -1,0 +1,159 @@
+{
+  "format": "acp-pipeline/2",
+  "name": "ACP pipeline",
+  "project": "FGLPKG",
+  "triggers": [
+    {
+      "type": "push",
+      "branches": [
+        "develop",
+        "main",
+        "release/**",
+        "hotfix/**",
+        "feature/**"
+      ],
+      "tags": []
+    },
+    {
+      "type": "manual",
+      "inputs": []
+    }
+  ],
+  "variables": {},
+  "secrets": [
+    "ACP_TOKEN"
+  ],
+  "cancelSuperseded": [
+    "feature/**"
+  ],
+  "stages": [
+    {
+      "id": "build-sast",
+      "name": "Build and tests · Static analysis (Semgrep)"
+    },
+    {
+      "id": "report",
+      "name": "Security analysis and gate"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "build",
+      "name": "Build and tests",
+      "stage": "build-sast",
+      "kind": "script",
+      "image": "golang:1.27",
+      "runner": [],
+      "script": [
+        "mkdir -p reports && echo failure > reports/build-status && if ( set -e; go mod download; go build ./...; go vet ./...; mkdir -p reports; go test -race -json ./... > reports/go-test.json ); then echo success > reports/build-status; fi"
+      ],
+      "needs": [],
+      "condition": {
+        "branches": [],
+        "events": [],
+        "when": "on_success"
+      },
+      "env": {},
+      "secrets": [],
+      "artifacts": {
+        "paths": [
+          "reports/"
+        ],
+        "retentionDays": null,
+        "when": "always"
+      },
+      "cache": null,
+      "services": [],
+      "timeoutMinutes": null,
+      "retries": 0,
+      "allowFailure": false,
+      "matrix": [],
+      "environment": null,
+      "terraform": null,
+      "vendor": null,
+      "position": null
+    },
+    {
+      "id": "sast",
+      "name": "Static analysis (Semgrep)",
+      "stage": "build-sast",
+      "kind": "script",
+      "image": "semgrep/semgrep:1.140.0",
+      "runner": [],
+      "script": [
+        "mkdir -p reports && semgrep scan --config p/default --metrics=off --sarif --output reports/semgrep.sarif || true"
+      ],
+      "needs": [],
+      "condition": {
+        "branches": [],
+        "events": [],
+        "when": "on_success"
+      },
+      "env": {},
+      "secrets": [],
+      "artifacts": {
+        "paths": [
+          "reports/"
+        ],
+        "retentionDays": null,
+        "when": "always"
+      },
+      "cache": null,
+      "services": [],
+      "timeoutMinutes": null,
+      "retries": 0,
+      "allowFailure": true,
+      "matrix": [],
+      "environment": null,
+      "terraform": null,
+      "vendor": null,
+      "position": null
+    },
+    {
+      "id": "report",
+      "name": "Security analysis and gate",
+      "stage": "report",
+      "kind": "script",
+      "image": "node:22-alpine",
+      "runner": [],
+      "script": [
+        "node .acp/acp.mjs version",
+        "node .acp/acp.mjs report",
+        "node .acp/acp.mjs gate --wait --timeout 900"
+      ],
+      "needs": [
+        "build",
+        "sast"
+      ],
+      "condition": {
+        "branches": [],
+        "events": [],
+        "when": "on_success"
+      },
+      "env": {
+        "ACP_PROJECT": "FGLPKG",
+        "ACP_URL": "http://localhost:8080"
+      },
+      "secrets": [
+        "ACP_TOKEN"
+      ],
+      "artifacts": {
+        "paths": [
+          "reports/"
+        ],
+        "retentionDays": null,
+        "when": "always"
+      },
+      "cache": null,
+      "services": [],
+      "timeoutMinutes": null,
+      "retries": 0,
+      "allowFailure": false,
+      "matrix": [],
+      "environment": null,
+      "terraform": null,
+      "vendor": null,
+      "position": null
+    }
+  ]
+}
