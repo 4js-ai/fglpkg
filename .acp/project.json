@@ -1,0 +1,44 @@
+{
+  "format": "acp-project/1",
+  "platformUrl": "http://localhost:8080",
+  "project": "FGLPKG",
+  "stack": "go",
+  "commands": {
+    "image": "golang:1.27",
+    "install": [
+      "go mod download"
+    ],
+    "build": [
+      "go build ./..."
+    ],
+    "test": [
+      "mkdir -p reports",
+      "go test -json ./... > reports/go-test.json"
+    ],
+    "lint": [
+      "go vet ./..."
+    ],
+    "publish": [],
+    "testReports": [
+      "reports/go-test.json",
+      "reports/**/*.xml",
+      "reports/**/*.trx"
+    ],
+    "artifacts": []
+  },
+  "gitflow": {
+    "main": "main",
+    "develop": "develop",
+    "featurePrefix": "feature/",
+    "releasePrefix": "release/",
+    "hotfixPrefix": "hotfix/"
+  },
+  "docs": [
+    "README.md",
+    "docs/**/*.md"
+  ],
+  "protectedPaths": [],
+  "sast": {
+    "tool": "semgrep"
+  }
+}
